@@ -771,7 +771,7 @@ async function itemAddComment(id){
   const input = qs("comment-input-"+id);
   const text = input ? input.value.trim() : "";
   if (!text) return;
-  const {error} = await sb.from("comments").insert({item_id:id, client_id:state.clientId, author_id: null, author_name: viewerName(), text});
+  const {error} = await sb.from("comments").insert({item_id:id, client_id:state.clientId, author_id: null, author_name: viewerName(), author_role: isAgency()?"agency":"client", text});
   if (!error && input) input.value = "";
 }
 async function itemDelete(id){
@@ -813,7 +813,7 @@ async function highlightAddComment(id){
   const input = qs("hcomment-input-"+id);
   const text = input ? input.value.trim() : "";
   if (!text) return;
-  const {error} = await sb.from("highlight_comments").insert({highlight_id:id, client_id:state.clientId, author_name: viewerName(), text});
+  const {error} = await sb.from("highlight_comments").insert({highlight_id:id, client_id:state.clientId, author_name: viewerName(), author_role: isAgency()?"agency":"client", text});
   if (error) { alert("No se pudo enviar: "+error.message); return; }
   if (input) input.value = "";
 }
