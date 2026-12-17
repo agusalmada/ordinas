@@ -304,6 +304,15 @@ async function loadNotifications(){
     .subscribe();
   render();
 }
+/* Comentarios vistos por publicación (el cliente los "ve" al abrir la publicación) */
+const COMMENT_SEEN_KEY = "calendario_comment_seen_v1";
+function commentSeenMap(){ try{ return JSON.parse(localStorage.getItem(COMMENT_SEEN_KEY)) || {}; }catch(e){ return {}; } }
+function getCommentSeen(itemId){ return (commentSeenMap()[state.clientId]||{})[itemId] || null; }
+function markCommentsSeen(itemId){
+  const m = commentSeenMap();
+  (m[state.clientId] ||= {})[itemId] = new Date().toISOString();
+  try{ localStorage.setItem(COMMENT_SEEN_KEY, JSON.stringify(m)); }catch(e){}
+}
 /* Cliente: solo ve lo que tiene pendiente de aprobar y los comentarios de la agencia */
 async function loadClientNotifications(){
   const cid = state.clientId;
@@ -336,7 +345,11 @@ async function loadClientNotifications(){
   }
   notifs.sort((a,b)=> (a.date||"").localeCompare(b.date||""));
   const byId = Object.fromEntries(its.map(i=>[i.id,i]));
+  const openItem = state.sheet && state.sheet.type==="feedView" ? state.sheet.id : null;
+  if (openItem) markCommentsSeen(openItem);
   for (const c of cms){
+    const seenAt = getCommentSeen(c.item_id);
+    if (seenAt && c.created_at <= seenAt) continue;
     notifs.push({kind:"comment", id:"c-"+c.id, itemId:c.item_id, title:(byId[c.item_id]||{}).title||"", author:c.author_name||"Agencia", text:c.text||"", ts:c.created_at});
   }
   state.notifications = notifs;
@@ -351,10 +364,7 @@ async function loadClientNotifications(){
 }
 function notifUnreadCount(){
   if (!isAgency()){
-    const seen = getNotifSeenTs();
-    const pending = state.notifications.filter(n=>n.kind!=="comment").length;
-    const newComments = state.notifications.filter(n=>n.kind==="comment" && (!seen || n.ts > seen)).length;
-    return pending + newComments;
+    return state.notifications.length;
   }
   const seen = getNotifSeenTs();
   if (!seen) return state.notifications.length;
@@ -1226,7 +1236,12 @@ async function trashPurge(table,id){
 /* ===================== SHEET SYSTEM ===================== */
 function setSheetMsg(text, isErr){ state.sheetMsg=text; state.sheetErr=!!isErr; render(); }
 function setSheetBusy(b){ state.sheetBusy=b; render(); }
-function openSheet(type, props){ state.sheet = Object.assign({type}, props||{}); state.sheetMsg=""; state.sheetErr=false; state.sheetBusy=false; render(); }
+function openSheet(type, props){
+  if (type==="feedView" && props && props.id && !isAgency()){
+    markCommentsSeen(props.id);
+    state.notifications = state.notifications.filter(n=>!(n.kind==="comment" && n.itemId===props.id));
+  }
+  state.sheet = Object.assign({type}, props||{}); state.sheetMsg=""; state.sheetErr=false; state.sheetBusy=false; render(); }
 function closeSheet(){ state.sheet=null; render(); }
 
 function renderSheetOverlay(){
