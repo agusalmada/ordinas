@@ -96,6 +96,7 @@ a{color:var(--accent-strong);}
 .status-dot-done{background:var(--done);}
 .status-dot-neutral{background:#9a9a90;}
 .status-check{display:inline-block;color:var(--done);font-size:10px;font-weight:700;margin-right:4px;flex-shrink:0;vertical-align:middle;line-height:1;}
+.notif-badge{position:absolute;top:2px;right:2px;background:var(--bad);color:#fff;font-size:9px;font-weight:700;min-width:14px;height:14px;border-radius:999px;display:flex;align-items:center;justify-content:center;padding:0 3px;line-height:1;}
 .dots{display:flex;gap:2px;}
 .dot{width:5px;height:5px;border-radius:999px;}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
@@ -261,6 +262,7 @@ const state = {
   adsPlatform: "meta",
   trash: [],
   activityLog: [],
+  notifications: [],
   historyTab: "trash",
   sheet: null,
   sheetMsg: "",
@@ -276,8 +278,35 @@ function removeTabChannels(){ ["cal","ig","brand","ads"].forEach(removeChannel);
 async function logActivity(opts){
   await sb.from("activity_log").insert({
     client_id: opts.clientId, action: opts.action, entity_type: opts.entityType,
-    label: opts.label||"", by_name: opts.byName, collection: opts.collection||null, doc_id: opts.docId||null,
+    label: opts.label||"", by_name: opts.byName, by_role: isAgency()?"agency":"client", collection: opts.collection||null, doc_id: opts.docId||null,
   });
+}
+const NOTIF_SEEN_KEY = "calendario_notif_seen_v1";
+function notifSeenMap(){
+  try{ return JSON.parse(localStorage.getItem(NOTIF_SEEN_KEY)) || {}; }catch(e){ return {}; }
+}
+function notifSeenKey(){ return state.clientId + "_" + (isAgency()?"agency":"client"); }
+function getNotifSeenTs(){ return notifSeenMap()[notifSeenKey()] || null; }
+function setNotifSeenNow(){
+  const m = notifSeenMap();
+  m[notifSeenKey()] = new Date().toISOString();
+  try{ localStorage.setItem(NOTIF_SEEN_KEY, JSON.stringify(m)); }catch(e){}
+}
+async function loadNotifications(){
+  if (!state.clientId) return;
+  const otherRole = isAgency() ? "client" : "agency";
+  const {data} = await sb.from("activity_log").select("*").eq("client_id", state.clientId).eq("by_role", otherRole).order("ts",{ascending:false}).limit(50);
+  state.notifications = data || [];
+  removeChannel("notif");
+  channels.notif = sb.channel("notif-"+state.clientId+"-"+(isAgency()?"agency":"client"))
+    .on("postgres_changes", {event:"INSERT", schema:"public", table:"activity_log", filter:`client_id=eq.${state.clientId}`}, async()=>{ await loadNotifications(); render(); })
+    .subscribe();
+  render();
+}
+function notifUnreadCount(){
+  const seen = getNotifSeenTs();
+  if (!seen) return state.notifications.length;
+  return state.notifications.filter(n => n.ts > seen).length;
 }
 async function trashRow(table, id, byName, opts){
   const {data, error} = await sb.from(table).update({deleted_at:new Date().toISOString(), deleted_by:byName}).eq("id", id).select("id");
@@ -315,6 +344,12 @@ function siblingClients(){
   const c = currentClient();
   if (!c || !c.group_key) return [];
   return state.clients.filter(x => x.group_key === c.group_key);
+}
+function collabPartnerName(it){
+  if (!it.co_client_id) return null;
+  const otherId = state.clientId === it.client_id ? it.co_client_id : it.client_id;
+  const c = state.clients.find(x => x.id === otherId);
+  return c ? c.name : null;
 }
 
 /* ===================== RENDER ROOT ===================== */
@@ -416,6 +451,7 @@ async function changeMonth(delta){
 async function loadTabData(){
   if (!state.clientId) return;
   removeTabChannels();
+  await loadNotifications();
   if (state.tab === "cal") await loadCalendar();
   else if (state.tab === "ig") { await loadHighlights(); await loadCalendar(); }
   else if (state.tab === "brand") await loadBrand();
@@ -424,7 +460,7 @@ async function loadTabData(){
 
 /* ===================== CALENDAR ===================== */
 async function loadCalendar(){
-  const {data:items} = await sb.from("calendar_items").select("*").eq("client_id", state.clientId).is("deleted_at", null).order("date");
+  const {data:items} = await sb.from("calendar_items").select("*").or(`client_id.eq.${state.clientId},co_client_id.eq.${state.clientId}`).is("deleted_at", null).order("date");
   state.calendarItems = items || [];
   const ids = state.calendarItems.map(i=>i.id);
   let comments = [];
@@ -443,6 +479,7 @@ async function loadCalendar(){
   removeChannel("cal");
   channels.cal = sb.channel("cal-"+state.clientId)
     .on("postgres_changes", {event:"*", schema:"public", table:"calendar_items", filter:`client_id=eq.${state.clientId}`}, async()=>{ await loadCalendar(); render(); })
+    .on("postgres_changes", {event:"*", schema:"public", table:"calendar_items", filter:`co_client_id=eq.${state.clientId}`}, async()=>{ await loadCalendar(); render(); })
     .on("postgres_changes", {event:"*", schema:"public", table:"comments", filter:`client_id=eq.${state.clientId}`}, async()=>{ await loadCalendar(); render(); })
     .on("postgres_changes", {event:"*", schema:"public", table:"item_images", filter:`client_id=eq.${state.clientId}`}, async()=>{ await loadCalendar(); render(); })
     .subscribe();
@@ -555,7 +592,7 @@ function itemCardHTML(it){
     <div class="row-gap" style="justify-content:space-between;align-items:flex-start;margin-bottom:6px;">
       <div>
         <div style="font-weight:600;font-size:14px;">${esc(it.title)}</div>
-        <div style="font-size:12px;color:var(--fg-faint);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${it.kind==="event"?"Fecha especial":"Idea de contenido"}${it.format?`<span class="badge ${FORMAT_CLASS[it.format]||"b-borrador"}">${esc(it.format)}</span>`:""}</div>
+        <div style="font-size:12px;color:var(--fg-faint);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${it.kind==="event"?"Fecha especial":"Idea de contenido"}${it.format?`<span class="badge ${FORMAT_CLASS[it.format]||"b-borrador"}">${esc(it.format)}</span>`:""}${it.co_client_id?`<span class="badge" style="background:var(--lilac-soft);color:var(--lilac);">🤝 ${esc(collabPartnerName(it)||"")}</span>`:""}</div>
       </div>
       <span class="badge ${stage.badgeClass}">${stage.label}</span>
     </div>
@@ -662,6 +699,7 @@ function itemEditFormHTML(it){
   <div class="card">
     <div class="field"><input class="input" id="edit-item-title-${it.id}" value="${esc(it.title)}" placeholder="Título"></div>
     <div class="field"><select class="select" id="edit-item-format-${it.id}">${opts.map(f=>`<option ${it.format===f?"selected":""}>${f}</option>`).join("")}</select></div>
+    <div class="field"><div class="field-label">Colaboración con otra cuenta (opcional)</div><select class="select" id="edit-item-coclient-${it.id}"><option value="">Ninguna</option>${state.clients.filter(c=>c.id!==it.client_id).map(c=>`<option value="${c.id}" ${it.co_client_id===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>
     <div class="field"><textarea class="textarea" id="edit-item-desc-${it.id}" rows="7">${esc(it.description||"")}</textarea></div>
     ${it.format==="Reel"?`<div class="field"><div class="field-label">Link del Reel publicado (opcional)</div><input class="input" id="edit-item-reellink-${it.id}" value="${esc(it.reel_link||'')}" placeholder="https://instagram.com/reel/…"></div>`:""}
     ${sheetMsgHTML()}
@@ -675,12 +713,14 @@ async function itemEditSave(id){
   const title = val("edit-item-title-"+id).trim();
   const format = val("edit-item-format-"+id);
   const description = val("edit-item-desc-"+id).trim();
+  const coClientEl = qs("edit-item-coclient-"+id);
+  const coClientId = coClientEl && coClientEl.value ? coClientEl.value : null;
   if (!title){ setSheetMsg("Poné un título.", true); return; }
   const it = state.calendarItems.find(i=>i.id===id);
   const reelLinkEl = qs("edit-item-reellink-"+id);
   setSheetBusy(true);
   try{
-    const patch = {title, format, description, reel_link: format==="Reel" && reelLinkEl ? reelLinkEl.value.trim() : ""};
+    const patch = {title, format, description, co_client_id: coClientId, reel_link: format==="Reel" && reelLinkEl ? reelLinkEl.value.trim() : ""};
     const {data, error} = await sb.from("calendar_items").update(patch).eq("id", id).select("id");
     if (error) throw error;
     if (!data || data.length === 0) throw new Error('Supabase no dejó guardar el cambio (revisá que exista una política de UPDATE para la tabla "calendar_items").');
@@ -748,10 +788,12 @@ async function submitNewItem(date){
   const title = val("new-item-title").trim();
   const format = val("new-item-format");
   const description = val("new-item-desc").trim();
+  const coClientEl = qs("new-item-coclient");
+  const coClientId = coClientEl && coClientEl.value ? coClientEl.value : null;
   if (!title){ setSheetMsg("Poné un título.", true); return; }
   setSheetBusy(true);
   try{
-    const patch = {client_id: state.clientId, date, kind, title, format, description, status:"borrador"};
+    const patch = {client_id: state.clientId, co_client_id: coClientId, date, kind, title, format, description, status:"borrador"};
     const {error} = await sb.from("calendar_items").insert(patch);
     if (error) throw error;
     await logActivity({clientId:state.clientId, action:"create", entityType: kind==="event"?"Fecha especial":"Idea de contenido", label:title, byName:viewerName()});
@@ -1149,6 +1191,7 @@ function renderSheetOverlay(){
     case "campaignView": inner = sheetCampaignView(s); wide=true; break;
     case "creativeAdd": inner = sheetCreativeAdd(s); break;
     case "history": inner = sheetHistory(); wide=true; break;
+    case "notifications": inner = sheetNotifications(); wide=true; break;
     case "addClient": inner = sheetAddClient(); break;
   }
   return `<div class="overlay" data-action="overlay-close"><div class="sheet${wide?' wide':''}" data-stop="1">${inner}</div></div>`;
@@ -1169,6 +1212,7 @@ function sheetDay(s){
     </div>
     <div class="field"><input class="input" id="new-item-title" placeholder="Título"></div>
     <div class="field"><select class="select" id="new-item-format">${(newKind==="event"?EVENT_TYPES:FEED_FORMATS).map(f=>`<option>${f}</option>`).join("")}</select></div>
+    <div class="field"><div class="field-label">Colaboración con otra cuenta (opcional)</div><select class="select" id="new-item-coclient"><option value="">Ninguna</option>${state.clients.filter(c=>c.id!==state.clientId).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div>
     <div class="field"><textarea class="textarea" id="new-item-desc" rows="7" placeholder="Guion, idea, detalle…"></textarea></div>
     ${sheetMsgHTML()}
     <button class="btn btn-accent btn-block" data-action="new-item-save" data-date="${s.date}" ${state.sheetBusy?"disabled":""}>${state.sheetBusy?"Subiendo…":"Agregar"}</button>
@@ -1270,6 +1314,7 @@ function sheetFeedView(s){
     ${it.format?`<span class="badge ${FORMAT_CLASS[it.format]||'b-borrador'}">${esc(it.format)}</span>`:""}
     ${slides.length>1?`<span class="badge" style="background:var(--surface-3);color:var(--fg-dim);">Carrusel · ${slides.length}</span>`:""}
     <span class="badge ${stage.badgeClass}">${stage.label}</span>
+    ${it.co_client_id?`<span class="badge" style="background:var(--lilac-soft);color:var(--lilac);">🤝 ${esc(collabPartnerName(it)||"")}</span>`:""}
   </div>
   ${it.date?`<div style="font-size:12px;color:var(--fg-faint);margin-bottom:6px;text-transform:capitalize;">${new Date(it.date+"T00:00:00").toLocaleDateString("es-AR",{day:"numeric",month:"long",year:"numeric"})}</div>`:""}
   ${it.final_copy ? `<div style="font-size:14px;margin-bottom:8px;white-space:pre-wrap;">${esc(it.final_copy)}</div>`:""}
@@ -1359,6 +1404,14 @@ function sheetHistory(){
   </div>
   ${renderHistorySheetBody()}`;
 }
+function sheetNotifications(){
+  if (!state.notifications.length) return `${headHTML("Notificaciones")}<div class="loading-text">Sin novedades todavía.</div>`;
+  return `${headHTML("Notificaciones")}
+  <div style="max-height:65vh;overflow-y:auto;">` + state.notifications.map(e=>`<div class="log-row" style="display:block;">
+    <div style="font-size:13px;"><b>${esc(e.by_name||"Alguien")}</b> ${ACTION_LABEL[e.action]||e.action} ${esc((e.entity_type||"").toLowerCase())}${e.label?` “${esc(e.label)}”`:""}</div>
+    <div style="font-size:11px;color:var(--fg-faint);">${fmtWhen(e.ts)}</div>
+  </div>`).join("") + `</div>`;
+}
 function sheetAddClient(){
   return `${headHTML("Nuevo cliente")}
   <div class="field"><div class="field-label">Nombre del cliente</div><input class="input" id="newclient-name" placeholder="Ej: AdapHaus"></div>
@@ -1396,6 +1449,7 @@ function renderShell(){
         (siblingClients().length>1 ? `<select class="select" style="width:auto;" data-action="select-client">
           ${siblingClients().map(cl=>`<option value="${cl.id}" ${cl.id===state.clientId?"selected":""}>${esc(cl.name)}</option>`).join("")}
         </select>` : "")}
+        <button class="btn btn-ghost" title="Notificaciones" data-action="open-notifications" style="position:relative;">🔔${notifUnreadCount()>0?`<span class="notif-badge">${notifUnreadCount()>9?'9+':notifUnreadCount()}</span>`:""}</button>
         <button class="btn btn-ghost" title="Cambiar usuario" data-action="switch-user">⏻</button>
       </div>
       <div class="tabs">
@@ -1503,6 +1557,7 @@ document.addEventListener("click", async (e) => {
   if (a === "creative-save"){ await addCreative(el.dataset.cid, el.dataset.platform); return; }
   if (a === "creative-delete"){ await deleteCreative(el.dataset.id); return; }
   if (a === "open-history"){ openSheet("history"); await loadHistory(); return; }
+  if (a === "open-notifications"){ setNotifSeenNow(); openSheet("notifications"); return; }
   if (a === "history-tab"){ state.historyTab = el.dataset.tab; render(); return; }
   if (a === "trash-restore"){ await trashRestore(el.dataset.table, el.dataset.id); return; }
   if (a === "trash-purge"){ await trashPurge(el.dataset.table, el.dataset.id); return; }
