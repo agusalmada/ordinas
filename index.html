@@ -932,6 +932,10 @@ async function highlightAddComment(id){
   if (error) { alert("No se pudo enviar: "+error.message); return; }
   if (input) input.value = "";
 }
+function isVideoMedia(url, type){
+  if (type === "video") return true;
+  return /\.(mp4|mov|m4v|webm|ogv)(\?|#|$)/i.test(url||"");
+}
 function feedItems(){
   return state.calendarItems
     .filter(it => it.kind === "idea" && it.format !== "Story")
@@ -944,7 +948,9 @@ function renderInstagramTab(){
   const feed = feedItems().filter(it => { const d = new Date(it.date+"T00:00:00"); return d.getFullYear()===gy && d.getMonth()===gm; });
   const slots = feed.map(it => `<span style="position:relative;display:block;">
     <button class="grid-slot" style="display:block;width:100%;" data-action="feed-view" data-id="${it.id}">
-      ${it.media_url ? `<img src="${esc(it.media_url)}">` : `<span style="padding:4px;">${esc(it.title||"")}</span>`}
+      ${it.media_url ? (isVideoMedia(it.media_url, it.media_type)
+        ? `<video src="${esc(it.media_url)}#t=0.1" muted playsinline preload="metadata" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;"></video><span style="position:absolute;bottom:6px;left:6px;font-size:11px;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;padding:1px 6px;">▶ Reel</span>`
+        : `<img src="${esc(it.media_url)}">`) : `<span style="padding:4px;">${esc(it.title||"")}</span>`}
       <span class="status-dot ${itemStageInfo(it).dotClass}" style="position:absolute;top:5px;right:5px;width:9px;height:9px;margin:0;border:1.5px solid #fff;"></span>
     </button>
     ${isAgency()?`<button data-action="item-delete" data-id="${it.id}" title="Eliminar" style="position:absolute;top:5px;left:5px;width:18px;height:18px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;border:none;font-size:11px;line-height:18px;cursor:pointer;">×</button>`:""}
