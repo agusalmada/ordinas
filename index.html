@@ -294,6 +294,7 @@ function setNotifSeenNow(){
 }
 async function loadNotifications(){
   if (!state.clientId) return;
+  if (!isAgency()) return loadClientNotifications();
   const otherRole = isAgency() ? "client" : "agency";
   const {data} = await sb.from("activity_log").select("*").eq("client_id", state.clientId).eq("by_role", otherRole).order("ts",{ascending:false}).limit(50);
   state.notifications = data || [];
@@ -303,7 +304,58 @@ async function loadNotifications(){
     .subscribe();
   render();
 }
+/* Cliente: solo ve lo que tiene pendiente de aprobar y los comentarios de la agencia */
+async function loadClientNotifications(){
+  const cid = state.clientId;
+  const [{data:items},{data:hls}] = await Promise.all([
+    sb.from("calendar_items").select("*").or(`client_id.eq.${cid},co_client_id.eq.${cid}`).is("deleted_at", null),
+    sb.from("highlights").select("*").eq("client_id", cid).is("deleted_at", null),
+  ]);
+  const its = items || [];
+  const ids = its.map(i=>i.id);
+  let imgs = [], cms = [];
+  if (ids.length){
+    const [{data:im},{data:cm}] = await Promise.all([
+      sb.from("item_images").select("item_id").in("item_id", ids).is("deleted_at", null),
+      sb.from("comments").select("*").in("item_id", ids).eq("author_role","agency").order("created_at",{ascending:false}).limit(50),
+    ]);
+    imgs = im||[]; cms = cm||[];
+  }
+  if (cid !== state.clientId) return;
+  const withImgs = new Set(imgs.map(r=>r.item_id));
+  const notifs = [];
+  for (const it of its){
+    const hasProd = !!(it.media_url || it.story_media_url || it.final_copy || withImgs.has(it.id));
+    let stage = null;
+    if (it.status === "pendiente") stage = "Idea para aprobar";
+    else if (it.status === "aprobado" && hasProd && (it.prod_status||"pendiente") === "pendiente") stage = "Diseño para aprobar";
+    if (stage) notifs.push({kind:"pending", id:"p-"+it.id, itemId:it.id, title:it.title||"", stage, date:it.date||""});
+  }
+  for (const h of (hls||[])){
+    if (h.status === "pendiente") notifs.push({kind:"pending-hl", id:"h-"+h.id, title:h.label||"", stage:"Destacada para aprobar"});
+  }
+  notifs.sort((a,b)=> (a.date||"").localeCompare(b.date||""));
+  const byId = Object.fromEntries(its.map(i=>[i.id,i]));
+  for (const c of cms){
+    notifs.push({kind:"comment", id:"c-"+c.id, itemId:c.item_id, title:(byId[c.item_id]||{}).title||"", author:c.author_name||"Agencia", text:c.text||"", ts:c.created_at});
+  }
+  state.notifications = notifs;
+  removeChannel("notif");
+  const reload = async()=>{ await loadClientNotifications(); render(); };
+  channels.notif = sb.channel("notif-"+cid+"-client")
+    .on("postgres_changes", {event:"*", schema:"public", table:"calendar_items", filter:`client_id=eq.${cid}`}, reload)
+    .on("postgres_changes", {event:"*", schema:"public", table:"highlights", filter:`client_id=eq.${cid}`}, reload)
+    .on("postgres_changes", {event:"INSERT", schema:"public", table:"comments", filter:`client_id=eq.${cid}`}, reload)
+    .subscribe();
+  render();
+}
 function notifUnreadCount(){
+  if (!isAgency()){
+    const seen = getNotifSeenTs();
+    const pending = state.notifications.filter(n=>n.kind!=="comment").length;
+    const newComments = state.notifications.filter(n=>n.kind==="comment" && (!seen || n.ts > seen)).length;
+    return pending + newComments;
+  }
   const seen = getNotifSeenTs();
   if (!seen) return state.notifications.length;
   return state.notifications.filter(n => n.ts > seen).length;
@@ -498,7 +550,7 @@ async function addItemImages(itemId){
       nextOrder++;
     }
     const it = state.calendarItems.find(x=>x.id===itemId);
-    await logActivity({clientId:state.clientId, action:"create", entityType:"Idea / evento", label:`${it?it.title:""} (+${files.length} imagen${files.length>1?"es":""} de carrusel)`, byName:viewerName()});
+    await logActivity({clientId:state.clientId, action:"create", entityType:"Idea / evento", label:`${it?it.title:""} (+${files.length} imagen${files.length>1?"es":""} de carrusel)`, byName:viewerName(), collection:"calendar_items", docId:itemId});
     if (el) el.value = "";
     render();
   }catch(e){ alert("No se pudo subir: "+e.message); }
@@ -725,7 +777,7 @@ async function itemEditSave(id){
     if (error) throw error;
     if (!data || data.length === 0) throw new Error('Supabase no dejó guardar el cambio (revisá que exista una política de UPDATE para la tabla "calendar_items").');
     if (it) Object.assign(it, patch);
-    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:title, byName:viewerName()});
+    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:title, byName:viewerName(), collection:"calendar_items", docId:id});
     state.sheet.editingId = null;
     render();
   }catch(e){ setSheetMsg("No se pudo guardar: "+e.message, true); }
@@ -755,7 +807,7 @@ async function itemProductionSave(id){
         order++;
       }
     }
-    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it?it.title:""} (producción)`, byName:viewerName()});
+    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it?it.title:""} (producción)`, byName:viewerName(), collection:"calendar_items", docId:id});
     const mEl = qs("prod-media-"+id); if (mEl) mEl.value="";
     const sEl = qs("prod-story-media-"+id); if (sEl) sEl.value="";
     if (state.sheet) state.sheet.editingProdId = null;
@@ -774,7 +826,7 @@ async function clearItemMedia(id, which){
     if (error) throw error;
     if (!data || data.length === 0){ alert('Supabase no dejó borrar la imagen (revisá el permiso de UPDATE para calendar_items).'); return; }
     if (it) Object.assign(it, patch);
-    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it?it.title:""} (se borró la imagen${which==="story"?" de historia":" de feed"})`, byName:viewerName()});
+    await logActivity({clientId:state.clientId, action:"update", entityType: it&&it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it?it.title:""} (se borró la imagen${which==="story"?" de historia":" de feed"})`, byName:viewerName(), collection:"calendar_items", docId:id});
     render();
   }catch(e){ alert("No se pudo borrar: "+e.message); }
 }
@@ -794,9 +846,9 @@ async function submitNewItem(date){
   setSheetBusy(true);
   try{
     const patch = {client_id: state.clientId, co_client_id: coClientId, date, kind, title, format, description, status:"borrador"};
-    const {error} = await sb.from("calendar_items").insert(patch);
+    const {data:newRow, error} = await sb.from("calendar_items").insert(patch).select("id").single();
     if (error) throw error;
-    await logActivity({clientId:state.clientId, action:"create", entityType: kind==="event"?"Fecha especial":"Idea de contenido", label:title, byName:viewerName()});
+    await logActivity({clientId:state.clientId, action:"create", entityType: kind==="event"?"Fecha especial":"Idea de contenido", label:title, byName:viewerName(), collection:"calendar_items", docId: newRow?newRow.id:null});
     qs("new-item-title").value=""; qs("new-item-desc").value="";
     setSheetMsg("Agregado.", false);
   }catch(e){ setSheetMsg("No se pudo guardar: "+e.message, true); }
@@ -807,7 +859,7 @@ async function itemStatusChange(id, status){
     const it = state.calendarItems.find(i=>i.id===id);
     await setApprovalStatus("calendar_items", id, status);
     if (it) it.status = status;
-    if (it) await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":it.kind==="story"?"Historia":"Idea de contenido", label:`${it.title} → ${STATUS_LABEL[status]}`, byName:viewerName()});
+    if (it) await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":it.kind==="story"?"Historia":"Idea de contenido", label:`${it.title} → ${STATUS_LABEL[status]}`, byName:viewerName(), collection:"calendar_items", docId:id});
     render();
   } catch(e){ alert("No se pudo guardar: "+e.message); }
 }
@@ -816,7 +868,7 @@ async function itemProdStatusChange(id, status){
     const it = state.calendarItems.find(i=>i.id===id);
     await setApprovalStatus("calendar_items", id, status, "prod_status");
     if (it) it.prod_status = status;
-    if (it) await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it.title} → Producción: ${PROD_STATUS_LABEL[status]}`, byName:viewerName()});
+    if (it) await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":"Idea de contenido", label:`${it.title} → Producción: ${PROD_STATUS_LABEL[status]}`, byName:viewerName(), collection:"calendar_items", docId:id});
     render();
   } catch(e){ alert("No se pudo guardar: "+e.message); }
 }
@@ -840,7 +892,7 @@ async function moveItemToDate(id, newDate){
   const {data, error} = await sb.from("calendar_items").update({date:newDate}).eq("id", id).select("id");
   if (error){ alert("No se pudo mover: "+error.message); return; }
   if (!data || data.length===0){ alert("Supabase no dejó mover el ítem (revisá el permiso de UPDATE para calendar_items)."); return; }
-  await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":it.kind==="story"?"Historia":"Idea de contenido", label:`${it.title} → movido al ${newDate}`, byName:viewerName()});
+  await logActivity({clientId:state.clientId, action:"update", entityType: it.kind==="event"?"Fecha especial":it.kind==="story"?"Historia":"Idea de contenido", label:`${it.title} → movido al ${newDate}`, byName:viewerName(), collection:"calendar_items", docId:id});
 }
 
 /* ===================== INSTAGRAM ===================== */
@@ -1404,13 +1456,68 @@ function sheetHistory(){
   </div>
   ${renderHistorySheetBody()}`;
 }
+function sheetClientNotifications(){
+  const pend = state.notifications.filter(n=>n.kind!=="comment");
+  const cms = state.notifications.filter(n=>n.kind==="comment");
+  if (!pend.length && !cms.length) return `${headHTML("Notificaciones")}<div class="loading-text">No tenés nada pendiente. ¡Todo al día!</div>`;
+  const btn = n => n.kind==="pending-hl"
+    ? `<button class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" data-action="notif-view-hl">Ver destacadas</button>`
+    : `<button class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" data-action="notif-view-item" data-item="${esc(n.itemId)}">Ver publicación</button>`;
+  const row = (main, sub, n) => `<div class="log-row" style="display:block;">
+    <div style="font-size:13px;">${main}</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;">
+      <div style="font-size:11px;color:var(--fg-faint);">${sub}</div>${btn(n)}
+    </div></div>`;
+  return `${headHTML("Notificaciones")}
+  <div style="max-height:65vh;overflow-y:auto;">
+    ${pend.length?`<div class="field-label" style="margin:4px 0 8px;">Pendiente de aprobar (${pend.length})</div>`+pend.map(n=>row(`<b>${esc(n.stage)}</b>: “${esc(n.title)}”`, n.date?new Date(n.date+"T00:00:00").toLocaleDateString("es-AR",{day:"numeric",month:"long"}):"", n)).join(""):""}
+    ${cms.length?`<div class="field-label" style="margin:14px 0 8px;">Comentarios de la agencia</div>`+cms.map(n=>row(`<b>${esc(n.author)}</b> comentó en “${esc(n.title)}”: ${esc(n.text.length>140?n.text.slice(0,140)+"…":n.text)}`, fmtWhen(n.ts), n)).join(""):""}
+  </div>`;
+}
 function sheetNotifications(){
+  if (!isAgency()) return sheetClientNotifications();
   if (!state.notifications.length) return `${headHTML("Notificaciones")}<div class="loading-text">Sin novedades todavía.</div>`;
   return `${headHTML("Notificaciones")}
   <div style="max-height:65vh;overflow-y:auto;">` + state.notifications.map(e=>`<div class="log-row" style="display:block;">
     <div style="font-size:13px;"><b>${esc(e.by_name||"Alguien")}</b> ${ACTION_LABEL[e.action]||e.action} ${esc((e.entity_type||"").toLowerCase())}${e.label?` “${esc(e.label)}”`:""}</div>
-    <div style="font-size:11px;color:var(--fg-faint);">${fmtWhen(e.ts)}</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;">
+      <div style="font-size:11px;color:var(--fg-faint);">${fmtWhen(e.ts)}</div>
+      ${notifIsItem(e)?`<button class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" data-action="notif-view-item" data-log="${esc(e.id)}">Ver publicación</button>`:""}
+    </div>
   </div>`).join("") + `</div>`;
+}
+const NOTIF_ITEM_TYPES = ["Idea de contenido","Fecha especial","Historia","Idea / evento"];
+function notifIsItem(e){
+  return e.collection === "calendar_items" || NOTIF_ITEM_TYPES.includes(e.entity_type);
+}
+function findItemForNotif(e){
+  if (e.doc_id){ const byId = state.calendarItems.find(x=>x.id===e.doc_id); if (byId) return byId; }
+  // Avisos viejos sin doc_id: se busca por el título que figura en el aviso
+  const label = (e.label||"").trim();
+  if (!label) return null;
+  let best = null;
+  for (const it of state.calendarItems){
+    const t = (it.title||"").trim();
+    if (!t) continue;
+    if (label === t || label.startsWith(t+" (") || label.startsWith(t+" →")){
+      if (!best || t.length > best.title.trim().length) best = it;
+    }
+  }
+  return best;
+}
+async function openItemById(itemId){
+  let it = state.calendarItems.find(x=>x.id===itemId);
+  if (!it){ await loadCalendar(); it = state.calendarItems.find(x=>x.id===itemId); }
+  if (!it){ alert("No se encontró la publicación: puede que se haya eliminado."); return; }
+  openSheet("feedView", {id: it.id});
+}
+async function openNotifItem(logId){
+  const e = state.notifications.find(n=>String(n.id)===String(logId));
+  if (!e) return;
+  let it = findItemForNotif(e);
+  if (!it){ await loadCalendar(); it = findItemForNotif(e); }
+  if (!it){ alert("No se encontró la publicación: puede que se haya eliminado o que le hayan cambiado el nombre."); return; }
+  openSheet("feedView", {id: it.id});
 }
 function sheetAddClient(){
   return `${headHTML("Nuevo cliente")}
@@ -1558,6 +1665,8 @@ document.addEventListener("click", async (e) => {
   if (a === "creative-delete"){ await deleteCreative(el.dataset.id); return; }
   if (a === "open-history"){ openSheet("history"); await loadHistory(); return; }
   if (a === "open-notifications"){ setNotifSeenNow(); openSheet("notifications"); return; }
+  if (a === "notif-view-hl"){ state.sheet = null; await setTab("ig"); return; }
+  if (a === "notif-view-item"){ if (el.dataset.item) await openItemById(el.dataset.item); else await openNotifItem(el.dataset.log); return; }
   if (a === "history-tab"){ state.historyTab = el.dataset.tab; render(); return; }
   if (a === "trash-restore"){ await trashRestore(el.dataset.table, el.dataset.id); return; }
   if (a === "trash-purge"){ await trashPurge(el.dataset.table, el.dataset.id); return; }
