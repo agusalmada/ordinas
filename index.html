@@ -95,6 +95,7 @@ a{color:var(--accent-strong);}
 .status-dot-info{background:var(--info-dot);}
 .status-dot-done{background:var(--done);}
 .status-dot-neutral{background:#9a9a90;}
+.status-check{display:inline-block;color:var(--done);font-size:10px;font-weight:700;margin-right:4px;flex-shrink:0;vertical-align:middle;line-height:1;}
 .dots{display:flex;gap:2px;}
 .dot{width:5px;height:5px;border-radius:999px;}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
@@ -180,8 +181,8 @@ const FORMAT_CLASS = {Reel:"b-reel",Post:"b-post",Carrusel:"b-carrusel",Story:"b
 const STATUS_DOT_CLASS = {aprobado:"status-dot-ok",cambios:"status-dot-bad",pendiente:"status-dot-neutral",borrador:"status-dot-neutral"};
 const STATUS_LABEL = {borrador:"Borrador",pendiente:"Pendiente",aprobado:"Aprobado",cambios:"Pide cambios"};
 const STATUS_CLASS = {borrador:"b-borrador",pendiente:"b-pendiente",aprobado:"b-aprobado",cambios:"b-cambios"};
-const PROD_STATUS_LABEL = {pendiente:"Para aprobar", aprobado:"✓ Listo para publicar", cambios:"Pide cambios"};
-const PROD_STATUS_CLASS = {pendiente:"b-prod-pendiente", aprobado:"b-prod-listo", cambios:"b-cambios"};
+const PROD_STATUS_LABEL = {pendiente:"Para aprobar", aprobado:"✓ Listo para publicar", cambios:"Pide cambios", publicado:"✓ Publicado"};
+const PROD_STATUS_CLASS = {pendiente:"b-prod-pendiente", aprobado:"b-prod-listo", cambios:"b-cambios", publicado:"b-prod-listo"};
 function itemStageInfo(it){
   const extra = state.itemImages[it.id] || [];
   const hasProd = !!(it.media_url || it.story_media_url || it.final_copy || extra.length);
@@ -192,7 +193,7 @@ function itemStageInfo(it){
     return {phase:"waiting", hasProd, label:"En producción", badgeClass:"b-en-produccion", dotClass:"status-dot-lilac"};
   }
   const ps = it.prod_status || "pendiente";
-  return {phase:"prod", hasProd, label: PROD_STATUS_LABEL[ps], badgeClass: PROD_STATUS_CLASS[ps], dotClass: ps==="cambios"?"status-dot-bad":ps==="aprobado"?"status-dot-done":"status-dot-info"};
+  return {phase:"prod", hasProd, label: PROD_STATUS_LABEL[ps], badgeClass: PROD_STATUS_CLASS[ps], dotClass: ps==="publicado"?"status-dot-check":ps==="cambios"?"status-dot-bad":ps==="aprobado"?"status-dot-done":"status-dot-info"};
 }
 const BRAND_CATEGORIES = ["Plan de marketing","Brief","Logos","Manual de marca","Stock (imágenes y videos)"];
 const META_CAMPAIGN_TYPES = ["Mensajes","Interacción"];
@@ -512,11 +513,19 @@ function renderCalendarTab(){
     const key = `${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
     const items = state.calendarItems.filter(it => it.date === key);
     const shown = items.slice(0,2);
-    let chipsHtml = shown.map(it => `<span class="chip-dot ${it.kind==='event'?'chip-event':it.kind==='story'?'chip-story':'chip-idea'}"${isAgency()?` draggable="true" data-drag-id="${it.id}"`:""}><span class="status-dot ${itemStageInfo(it).dotClass}"></span>${esc(it.title||(it.kind==='event'?'Evento':it.kind==='story'?'Historia':'Idea'))}</span>`).join("");
+    let chipsHtml = shown.map(it => { const st = itemStageInfo(it); const dotHtml = st.dotClass==="status-dot-check" ? `<span class="status-check">✓</span>` : `<span class="status-dot ${st.dotClass}"></span>`; return `<span class="chip-dot ${it.kind==='event'?'chip-event':it.kind==='story'?'chip-story':'chip-idea'}"${isAgency()?` draggable="true" data-drag-id="${it.id}"`:""}>${dotHtml}${esc(it.title||(it.kind==='event'?'Evento':it.kind==='story'?'Historia':'Idea'))}</span>`; }).join("");
     if (items.length > 2) chipsHtml += `<span class="chip-more">+${items.length-2} más</span>`;
     cells += `<button class="day-cell${key===todayKey?' today':''}" data-action="open-day" data-date="${key}" data-drop-date="${key}"><span class="day-num">${d}</span><span class="day-chips">${chipsHtml}</span></button>`;
   }
   return `
+    <div class="cal-legend" style="display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--fg-dim);margin-bottom:8px;">
+      <span style="display:flex;align-items:center;"><span class="status-dot status-dot-neutral"></span>Pendiente</span>
+      <span style="display:flex;align-items:center;"><span class="status-dot status-dot-bad"></span>Pide cambios</span>
+      <span style="display:flex;align-items:center;"><span class="status-dot status-dot-lilac"></span>En producción</span>
+      <span style="display:flex;align-items:center;"><span class="status-dot status-dot-info"></span>Para aprobar</span>
+      <span style="display:flex;align-items:center;"><span class="status-dot status-dot-done"></span>Listo para publicar</span>
+      <span style="display:flex;align-items:center;"><span class="status-check">✓</span>Publicado</span>
+    </div>
     <div class="topbar-row" style="padding-top:0;margin-bottom:10px;">
       <button class="btn btn-ghost btn-sm" data-action="month-prev">‹</button>
       <div style="flex:1;text-align:center;font-weight:600;font-size:14px;text-transform:capitalize;">${MONTHS[m]} ${y}</div>
@@ -598,6 +607,8 @@ function productionBlockHTML(it, opts){
         ${isAgency()?`<button data-action="item-media-clear" data-id="${it.id}" data-which="story" title="Borrar imagen" style="position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;border:none;font-size:13px;line-height:22px;cursor:pointer;">×</button>`:""}
       </div>`:""}
       ${isAgency()?`<button class="btn btn-sm btn-ghost" data-action="item-prod-edit" data-id="${it.id}">Editar producción</button>`:""}
+      ${isAgency() && it.prod_status==="cambios"?`<button class="btn btn-sm btn-accent" data-action="item-prod-status" data-id="${it.id}" data-status="pendiente">Cambios realizados</button>`:""}
+      ${isAgency() && it.prod_status==="aprobado"?`<button class="btn btn-sm btn-accent" data-action="item-prod-status" data-id="${it.id}" data-status="publicado">✓ Publicado</button>`:""}
     </div>`;
   }
 
@@ -1268,6 +1279,8 @@ function sheetFeedView(s){
     <button class="btn btn-sm" data-action="${approveAction}" data-id="${it.id}" data-status="cambios">Pedir cambios</button>` : ""}
     ${isAgency()?`<button class="btn btn-sm btn-ghost" data-action="item-edit" data-id="${it.id}">Editar idea</button>
     ${hasProd?`<button class="btn btn-sm btn-ghost" data-action="item-prod-edit" data-id="${it.id}">Editar producción</button>`:""}
+    ${it.prod_status==="cambios"?`<button class="btn btn-sm btn-accent" data-action="item-prod-status" data-id="${it.id}" data-status="pendiente">Cambios realizados</button>`:""}
+    ${it.prod_status==="aprobado"?`<button class="btn btn-sm btn-accent" data-action="item-prod-status" data-id="${it.id}" data-status="publicado">✓ Publicado</button>`:""}
     <button class="btn btn-sm btn-danger" data-action="item-delete" data-id="${it.id}">Eliminar</button>`:""}
   </div>
   ${(editingProd || (it.status==="aprobado" && !hasProd)) ? productionBlockHTML(it, {editingProd}) : ""}
